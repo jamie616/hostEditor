@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>host编辑器</title>
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <!-- Top Header -->
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"></circle>
+              <line x1="2" y1="12" x2="22" y2="12"></line>
+              <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+            </svg>
+          </div>
+          <div>
+            <h1 class="brand-title" data-i18n="appTitle">host编辑器</h1>
+            <div class="brand-meta">
+              <span id="os-badge" class="badge badge-neutral">--</span>
+              <button id="path-pill" class="path-pill" data-i18n-title="pathCopyTitle" title="点击复制 hosts 文件路径">--</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <select id="lang-select" class="lang-select" data-i18n-aria-label="langLabel" data-i18n-title="langLabel" aria-label="界面语言" title="界面语言">
+            <option value="zh-CN">中文</option>
+            <option value="en">English</option>
+            <option value="ja">日本語</option>
+            <option value="ko">한국어</option>
+          </select>
+          <button id="priv-btn" class="priv-badge priv-readonly" title="点击申请管理员/root权限">
+            <span class="priv-dot"></span>
+            <span id="priv-text" data-i18n="privChecking">检查权限中...</span>
+          </button>
+          <button id="refresh-btn" class="btn btn-ghost" data-i18n-title="refreshTitle" title="重新读取 hosts 文件">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="23 4 23 10 17 10"></polyline>
+              <polyline points="1 20 1 14 7 14"></polyline>
+              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+            </svg>
+            <span data-i18n="refresh">刷新</span>
+          </button>
+          <button id="add-btn" class="btn btn-primary">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="12" y1="5" x2="12" y2="19"></line>
+              <line x1="5" y1="12" x2="19" y2="12"></line>
+            </svg>
+            <span data-i18n="addHost">添加 Host</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Permission Warning Banner (only shown in read-only mode) -->
+      <div id="readonly-banner" class="banner banner-warn hidden">
+        <div class="banner-content">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+            <line x1="12" y1="9" x2="12" y2="13"></line>
+            <line x1="12" y1="17" x2="12.01" y2="17"></line>
+          </svg>
+          <span data-i18n="readonlyBannerText">当前为只读模式，修改 hosts 需要管理员/root权限。</span>
+          <span id="elevate-err-detail" class="banner-detail"></span>
+        </div>
+        <button id="banner-elevate-btn" class="btn btn-sm btn-warn" data-i18n="elevateNow">立即申请权限</button>
+      </div>
+
+      <!-- Toolbar: Search, Filters & Stats -->
+      <section class="toolbar">
+        <div class="search-box">
+          <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input id="search-input" type="text" data-i18n-placeholder="searchPlaceholder" placeholder="搜索 IP、域名或备注... (Ctrl+K)" autocomplete="off" />
+          <button id="search-clear" class="search-clear hidden" data-i18n-title="searchClearTitle" title="清空搜索">✕</button>
+        </div>
+
+        <div class="filter-group" role="tablist" data-i18n-aria-label="filterAriaLabel" aria-label="状态筛选">
+          <button class="filter-tab active" data-filter="all"><span data-i18n="filterAll">全部</span> <span id="count-all" class="tab-count">0</span></button>
+          <button class="filter-tab" data-filter="enabled"><span data-i18n="filterEnabled">已启用</span> <span id="count-enabled" class="tab-count">0</span></button>
+          <button class="filter-tab" data-filter="disabled"><span data-i18n="filterDisabled">已禁用</span> <span id="count-disabled" class="tab-count">0</span></button>
+        </div>
+
+        <div class="batch-actions">
+          <button id="enable-all-btn" class="btn btn-sm btn-ghost" data-i18n="enableAll" data-i18n-title="enableAllTitle" title="启用所有自定义 Host">全部启用</button>
+          <button id="disable-all-btn" class="btn btn-sm btn-ghost" data-i18n="disableAll" data-i18n-title="disableAllTitle" title="禁用所有自定义 Host">全部禁用</button>
+          <button id="toggle-system-btn" class="btn btn-sm btn-ghost" data-i18n-title="systemProtectionTitle" title="查看已自动屏蔽的系统默认配置及其他软件/手动配置">
+            <span data-i18n="systemProtection">系统/外部保护</span>
+            <span id="count-system" class="tab-count">0</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Main Host List -->
+      <main class="content">
+        <div class="table-card">
+          <div class="table-header">
+            <div class="col-status" data-i18n="colStatus">状态</div>
+            <div class="col-ip" data-i18n="colIp">IP 地址</div>
+            <div class="col-domain" data-i18n="colDomain">域名</div>
+            <div class="col-comment" data-i18n="colComment">备注</div>
+            <div class="col-actions" data-i18n="colActions">操作</div>
+          </div>
+          <div id="host-list" class="host-list"></div>
+          <div id="empty-state" class="empty-state hidden">
+            <div class="empty-icon">
+              <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+                <line x1="8" y1="21" x2="16" y2="21"></line>
+                <line x1="12" y1="17" x2="12" y2="21"></line>
+              </svg>
+            </div>
+            <p class="empty-title" id="empty-title">暂无自定义 Host 配置</p>
+            <p class="empty-desc" id="empty-desc">系统自带的 localhost 等默认配置已自动屏蔽。点击右上角「添加 Host」开始配置。</p>
+            <button id="empty-add-btn" class="btn btn-primary btn-sm" data-i18n="emptyAddFirst">+ 添加第一条 Host</button>
+          </div>
+        </div>
+
+        <!-- Collapsible System & External Read-Only Drawer -->
+        <section id="system-drawer" class="system-drawer hidden">
+          <div class="system-drawer-header">
+            <div>
+              <strong data-i18n="systemDrawerTitle">系统自带与外部/手动配置（只读保护）</strong>
+              <span class="muted" data-i18n="systemDrawerDesc"> — HostEditor 仅维护专属标识区块，区块外的配置不会被修改或删除</span>
+            </div>
+            <button id="close-system-btn" class="btn btn-sm btn-ghost" data-i18n="collapse">收起</button>
+          </div>
+          <div id="system-list" class="system-list"></div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Add / Edit Modal -->
+    <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal">
+        <div class="modal-header">
+          <h2 id="modal-title" data-i18n="modalAddTitle">添加 Host 配置</h2>
+          <button id="modal-close" class="icon-btn" data-i18n-aria-label="modalCloseAria" aria-label="关闭">✕</button>
+        </div>
+
+        <!-- Mode Switch Tabs (hidden when editing) -->
+        <div id="modal-tabs" class="modal-tabs">
+          <button class="modal-tab active" data-mode="single" data-i18n="tabSingle">表单添加</button>
+          <button class="modal-tab" data-mode="batch" data-i18n="tabBatch">多行批量解析</button>
+        </div>
+
+        <!-- Single Form Mode -->
+        <form id="single-form" class="modal-body">
+          <div class="form-row">
+            <label for="input-ip"><span data-i18n="labelIp">IP 地址</span> <span class="req">*</span></label>
+            <input id="input-ip" type="text" data-i18n-placeholder="placeholderIp" placeholder="例如：10.20.21.220 或 ::1" autocomplete="off" required />
+          </div>
+          <div class="form-row">
+            <label for="input-domain"><span data-i18n="labelDomain">域名</span> <span class="req">*</span></label>
+            <input id="input-domain" type="text" data-i18n-placeholder="placeholderDomain" placeholder="例如：iup11-dm.dev.iup" autocomplete="off" required />
+          </div>
+          <div class="form-row">
+            <label for="input-comment" data-i18n="labelComment">备注（可选）</label>
+            <input id="input-comment" type="text" data-i18n-placeholder="placeholderComment" placeholder="例如：测试环境网关" autocomplete="off" />
+          </div>
+          <p id="single-error" class="form-error hidden"></p>
+          <div class="modal-footer">
+            <button type="button" id="single-cancel" class="btn btn-ghost" data-i18n="cancel">取消</button>
+            <button type="submit" id="single-submit" class="btn btn-primary" data-i18n="save">保存</button>
+          </div>
+        </form>
+
+        <!-- Batch Multi-line Mode -->
+        <div id="batch-form" class="modal-body hidden">
+          <div class="form-row">
+            <label for="batch-textarea" data-i18n="labelBatch">粘贴多行 Host 配置（自动解析 IP 与域名）</label>
+            <textarea
+              id="batch-textarea"
+              rows="6"
+              data-i18n-placeholder="placeholderBatch"
+              placeholder="10.20.21.220 iup11-dm.dev.iup&#10;10.20.21.221 api.dev.iup web.dev.iup # 支持单行多域名与备注&#10;# 192.168.1.100 disabled.dev.iup"
+              spellcheck="false"
+            ></textarea>
+          </div>
+
+          <div class="preview-box">
+            <div class="preview-header">
+              <span data-i18n="previewTitle">解析预览</span>
+              <span id="preview-summary" class="muted" data-i18n="previewWaiting">等待输入...</span>
+            </div>
+            <div id="preview-list" class="preview-list"></div>
+          </div>
+
+          <p id="batch-error" class="form-error hidden"></p>
+          <div class="modal-footer">
+            <button type="button" id="batch-cancel" class="btn btn-ghost" data-i18n="cancel">取消</button>
+            <button type="button" id="batch-submit" class="btn btn-primary" disabled data-i18n="importRules">导入规则</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast Container -->
+    <div id="toast-container" class="toast-container"></div>
+
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>
