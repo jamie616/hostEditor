@@ -1,0 +1,188 @@
+name: Build and Release MyGo Desktop
+
+on:
+  push:
+    tags:
+      - "v*"
+
+  # 允许在 GitHub Actions 页面手动运行
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  # ==========================
+  # 1. Windows 构建
+  # ==========================
+  build-windows:
+    name: Build Windows
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install NSIS
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nsis
+
+      - name: Build Windows
+        run: |
+          VERSION_ARGS=()
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION_ARGS=(-version "${GITHUB_REF_NAME#v}")
+          fi
+          bun run build -- \
+            -platform windows/amd64,windows/arm64 \
+            "${VERSION_ARGS[@]}" \
+            -o out
+
+      - name: Collect Windows release assets
+        run: |
+          mkdir -p release-assets
+          cp out/windows-*/*-setup-*.exe release-assets/
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-build
+          path: release-assets/
+          if-no-files-found: error
+
+  # ==========================
+  # 2. macOS 构建
+  # ==========================
+  build-macos:
+    name: Build macOS
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build macOS
+        run: |
+          VERSION_ARGS=()
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION_ARGS=(-version "${GITHUB_REF_NAME#v}")
+          fi
+          bun run build -- \
+            -platform darwin/arm64,darwin/amd64 \
+            "${VERSION_ARGS[@]}" \
+            -o out
+
+      - name: Collect macOS release assets
+        run: |
+          mkdir -p release-assets
+          cp out/darwin-*/*.dmg release-assets/
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-build
+          path: release-assets/
+          if-no-files-found: error
+
+  # ==========================
+  # 3. Linux 构建
+  # ==========================
+  build-linux:
+    name: Build Linux
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build Linux
+        run: |
+          VERSION_ARGS=()
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION_ARGS=(-version "${GITHUB_REF_NAME#v}")
+          fi
+          bun run build -- \
+            -platform linux/amd64,linux/arm64 \
+            "${VERSION_ARGS[@]}" \
+            -o out
+          bash scripts/fix-deb.sh out
+
+      - name: Collect Linux release assets
+        run: |
+          mkdir -p release-assets
+          cp out/linux-*/*.deb out/linux-*/*.rpm out/linux-*/*.tar.gz release-assets/
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-build
+          path: release-assets/
+          if-no-files-found: error
+
+  # ==========================
+  # 4. 汇总并发布
+  # ==========================
+  release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+
+    needs:
+      - build-windows
+      - build-macos
+      - build-linux
+
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          pattern: "*-build"
+          merge-multiple: true
+
+      - name: Show release files
+        run: ls -la release-files
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            release-files/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes
