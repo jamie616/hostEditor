@@ -23,11 +23,13 @@ let editingId: string | null = null;
 let pendingDeleteId: string | null = null;
 let deleteConfirmTimer: number | null = null;
 let showSystemDrawer = false;
+const DUPLICATE_COLOR_COUNT = 6;
+
 let highlightedDuplicateIds = new Set<string>();
 let duplicateHighlightTimer: number | null = null;
 
 // ---- Toast Helper ----
-function showToast(message: string, type: "info" | "success" | "error" = "info") {
+function showToast(message: string, type: "info" | "success" | "warn" | "error" = "info") {
   const container = $("#toast-container");
   const toast = document.createElement("div");
   toast.className = `toast ${type === "info" ? "" : type}`;
@@ -100,6 +102,8 @@ function render() {
   const emptyEl = $("#empty-state");
   listEl.replaceChildren();
 
+  const duplicateColorMap = getDuplicateDomainColorMap(custom);
+
   if (filtered.length === 0) {
     emptyEl.classList.remove("hidden");
     if (custom.length === 0) {
@@ -114,18 +118,46 @@ function render() {
   } else {
     emptyEl.classList.add("hidden");
     for (const entry of filtered) {
-      listEl.appendChild(createHostRow(entry));
+      listEl.appendChild(createHostRow(entry, duplicateColorMap.get(entry.domain.toLowerCase())));
     }
   }
 
   renderSystemDrawer(system, external);
 }
 
-function createHostRow(entry: Entry): HTMLElement {
-  const isDup = highlightedDuplicateIds.has(entry.id);
+function getDuplicateDomainColorMap(entries: Entry[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const entry of entries) {
+    const key = entry.domain.toLowerCase();
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const colorMap = new Map<string, number>();
+  let colorIdx = 0;
+  for (const entry of entries) {
+    const key = entry.domain.toLowerCase();
+    if ((counts.get(key) ?? 0) > 1 && !colorMap.has(key)) {
+      colorMap.set(key, colorIdx % DUPLICATE_COLOR_COUNT);
+      colorIdx++;
+    }
+  }
+  return colorMap;
+}
+
+function createHostRow(entry: Entry, dupColorIndex?: number): HTMLElement {
+  const isDup = dupColorIndex !== undefined;
+  const isJustSaved = isDup && highlightedDuplicateIds.has(entry.id);
   const row = document.createElement("div");
-  row.className = `host-row${entry.enabled ? "" : " is-disabled"}${isDup ? " is-duplicate" : ""}`;
+  row.className = `host-row${entry.enabled ? "" : " is-disabled"}${isDup ? ` is-duplicate dup-color-${dupColorIndex}` : ""}${isJustSaved ? " is-just-saved" : ""}`;
   row.dataset.entryId = entry.id;
+
+  // 0. Drag handle
+  const dragHandle = document.createElement("button");
+  dragHandle.type = "button";
+  dragHandle.className = "drag-handle";
+  dragHandle.title = t("dragSortTitle");
+  dragHandle.setAttribute("aria-label", t("dragSortTitle"));
+  dragHandle.innerHTML = `<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="3.5" r="1.2"/><circle cx="10.5" cy="3.5" r="1.2"/><circle cx="5.5" cy="8" r="1.2"/><circle cx="10.5" cy="8" r="1.2"/><circle cx="5.5" cy="12.5" r="1.2"/><circle cx="10.5" cy="12.5" r="1.2"/></svg>`;
+  dragHandle.addEventListener("pointerdown", (e) => startRowDrag(e, entry.id, row));
 
   // 1. Toggle switch
   const statusCol = document.createElement("div");
@@ -224,8 +256,114 @@ function createHostRow(entry: Entry): HTMLElement {
     actionsCol.appendChild(delBtn);
   }
 
-  row.append(statusCol, ipCol, domCol, commentCol, actionsCol);
+  row.append(dragHandle, statusCol, ipCol, domCol, commentCol, actionsCol);
   return row;
+}
+
+function startRowDrag(e: PointerEvent, fromId: string, sourceRow: HTMLElement) {
+  if (e.button !== 0) return;
+  const rows = Array.from(document.querySelectorAll<HTMLElement>("#host-list .host-row"));
+  if (rows.length < 2) return;
+
+  e.preventDefault();
+  let targetRow: HTMLElement | null = null;
+  let targetId: string | null = null;
+  let insertAfter = false;
+
+  document.body.style.cursor = "grabbing";
+  document.body.style.userSelect = "none";
+  sourceRow.classList.add("is-dragging");
+
+  const clearIndicator = () => {
+    if (targetRow) {
+      targetRow.classList.remove("drag-over-top", "drag-over-bottom");
+    }
+  };
+
+  const onPointerMove = (ev: PointerEvent) => {
+    clearIndicator();
+    targetRow = null;
+    targetId = null;
+
+    const firstRow = rows[0];
+    const lastRow = rows[rows.length - 1];
+    if (!firstRow || !lastRow) return;
+
+    const firstRect = firstRow.getBoundingClientRect();
+    const lastRect = lastRow.getBoundingClientRect();
+
+    if (ev.clientY <= firstRect.top) {
+      targetRow = firstRow;
+      insertAfter = false;
+    } else if (ev.clientY >= lastRect.bottom) {
+      targetRow = lastRow;
+      insertAfter = true;
+    } else {
+      for (const r of rows) {
+        const rect = r.getBoundingClientRect();
+        if (ev.clientY >= rect.top && ev.clientY <= rect.bottom) {
+          targetRow = r;
+          insertAfter = ev.clientY > rect.top + rect.height / 2;
+          break;
+        }
+      }
+    }
+
+    if (!targetRow || targetRow === sourceRow) {
+      targetRow = null;
+      targetId = null;
+      return;
+    }
+
+    targetId = targetRow.dataset.entryId ?? null;
+    targetRow.classList.add(insertAfter ? "drag-over-bottom" : "drag-over-top");
+  };
+
+  const cleanup = () => {
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("pointerup", onPointerUp);
+    window.removeEventListener("pointercancel", onPointerCancel);
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+    sourceRow.classList.remove("is-dragging");
+    clearIndicator();
+  };
+
+  const onPointerCancel = () => cleanup();
+
+  const onPointerUp = () => {
+    const dropTargetId = targetId;
+    const dropAfter = insertAfter;
+    cleanup();
+
+    if (!dropTargetId || dropTargetId === fromId) return;
+
+    const entries = [...(appState.customEntries ?? [])];
+    const fromIdx = entries.findIndex((item) => item.id === fromId);
+    if (fromIdx === -1) return;
+
+    const [moved] = entries.splice(fromIdx, 1);
+    if (!moved) return;
+
+    const targetIdx = entries.findIndex((item) => item.id === dropTargetId);
+    if (targetIdx === -1) return;
+
+    entries.splice(dropAfter ? targetIdx + 1 : targetIdx, 0, moved);
+
+    const unchanged = entries.every((item, idx) => item.id === appState.customEntries[idx]?.id);
+    if (unchanged) return;
+
+    appState = { ...appState, customEntries: entries };
+    render();
+    void runMutation(
+      () => HostService.reorderEntries(entries.map((item) => item.id)),
+      t("toastReordered"),
+    );
+  };
+
+  window.addEventListener("pointermove", onPointerMove);
+  window.addEventListener("pointerup", onPointerUp);
+  window.addEventListener("pointercancel", onPointerCancel);
 }
 
 function clearPendingDelete() {
@@ -348,11 +486,25 @@ async function runMutation(fn: () => Promise<AppState>, successMsg: string): Pro
 
 function handleSaveResult(res: SaveResult, successMsg: string, errorEl: HTMLElement): boolean {
   if (res.ok) {
-    clearDuplicateHighlights();
     appState = res.state;
-    render();
     closeModal();
-    showToast(successMsg, "success");
+    if (res.duplicateDomains && res.duplicateDomains.length > 0) {
+      const firstDup = res.duplicateDomains[0];
+      const msg =
+        res.duplicateDomains.length === 1 && firstDup
+          ? t("warnDupSingle", { domain: firstDup })
+          : t("warnDupBatch", { domains: res.duplicateDomains.join(", ") });
+      showToast(msg, "warn");
+      if (res.duplicateIds && res.duplicateIds.length > 0) {
+        highlightAndScrollToDuplicates(res.duplicateIds);
+      } else {
+        render();
+      }
+    } else {
+      clearDuplicateHighlights();
+      render();
+      showToast(successMsg, "success");
+    }
     return true;
   }
 
@@ -360,23 +512,10 @@ function handleSaveResult(res: SaveResult, successMsg: string, errorEl: HTMLElem
     appState = res.state;
   }
 
-  let msg = res.error ? localizeBackendError(res.error) : t("toastSaveFailed");
-  if (res.duplicateDomains && res.duplicateDomains.length > 0) {
-    const firstDup = res.duplicateDomains[0];
-    msg =
-      res.duplicateDomains.length === 1 && firstDup
-        ? t("errDupSingle", { domain: firstDup })
-        : t("errDupBatch", { domains: res.duplicateDomains.join(", ") });
-  }
+  const msg = res.error ? localizeBackendError(res.error) : t("toastSaveFailed");
   showToast(msg, "error");
-
-  if (res.duplicateIds && res.duplicateIds.length > 0) {
-    closeModal();
-    highlightAndScrollToDuplicates(res.duplicateIds);
-  } else {
-    errorEl.textContent = msg;
-    errorEl.classList.remove("hidden");
-  }
+  errorEl.textContent = msg;
+  errorEl.classList.remove("hidden");
   return false;
 }
 
@@ -490,7 +629,7 @@ async function updateBatchPreview() {
       }
 
       const row = document.createElement("div");
-      row.className = `preview-item${!item.valid || isDup ? " invalid" : ""}`;
+      row.className = `preview-item${!item.valid ? " invalid" : isDup ? " warn" : ""}`;
 
       const left = document.createElement("div");
       left.className = "preview-mono";
@@ -505,7 +644,7 @@ async function updateBatchPreview() {
         tag.className = "preview-tag err";
         tag.textContent = t("previewInvalid");
       } else if (isDup) {
-        tag.className = "preview-tag err";
+        tag.className = "preview-tag warn";
         tag.textContent = t("previewDuplicate");
       } else if (!item.enabled) {
         tag.className = "preview-tag disabled";

@@ -60,6 +60,8 @@ export const HostService = {
   load: bind<[], AppState>("HostService.Load", () => []),
   /** ParseBatch parses multi-line host text for real-time preview before importing. */
   parseBatch: bind<[string], ParsePreviewItem[]>("HostService.ParseBatch", (raw: string) => [raw]),
+  /** ReorderEntries updates the order of managed host entries according to the provided ID list. */
+  reorderEntries: bind<[string[]], AppState>("HostService.ReorderEntries", (ids: string[]) => [ids]),
   /** RequestElevation prompts the OS for elevated privileges to edit the hosts file. */
   requestElevation: bind<[], AppState>("HostService.RequestElevation", () => []),
   /** ToggleAll enables or disables all managed host entries. */

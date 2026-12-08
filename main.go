@@ -154,15 +154,7 @@ func (s *HostService) AddSingle(ip, domain, comment string) (SaveResult, error) 
 		return SaveResult{}, err
 	}
 
-	if dupIDs := hosts.FindDuplicateIDs(state.CustomEntries, domain, ""); len(dupIDs) > 0 {
-		return SaveResult{
-			OK:               false,
-			State:            state,
-			DuplicateIDs:     dupIDs,
-			DuplicateDomains: []string{domain},
-			Error:            fmt.Sprintf("域名 %q 已存在，已为您定位到重复配置", domain),
-		}, nil
-	}
+	dupIDs := hosts.FindDuplicateIDs(state.CustomEntries, domain, "")
 
 	entries := append(state.CustomEntries, hosts.Entry{
 		ID:      fmt.Sprintf("new-%d", len(state.CustomEntries)+1),
@@ -176,7 +168,12 @@ func (s *HostService) AddSingle(ip, domain, comment string) (SaveResult, error) 
 	if err != nil {
 		return SaveResult{}, err
 	}
-	return SaveResult{OK: true, State: newState}, nil
+	res := SaveResult{OK: true, State: newState}
+	if len(dupIDs) > 0 {
+		res.DuplicateIDs = hosts.FindDuplicateIDs(newState.CustomEntries, domain, "")
+		res.DuplicateDomains = []string{domain}
+	}
+	return res, nil
 }
 
 // AddBatch parses multi-line host text and adds all valid entries if no duplicate domains exist.
@@ -200,16 +197,7 @@ func (s *HostService) AddBatch(rawInput string) (SaveResult, error) {
 		return SaveResult{}, err
 	}
 
-	dupIDs, dupDomains := hosts.FindBatchDuplicates(state.CustomEntries, validItems)
-	if len(dupDomains) > 0 {
-		return SaveResult{
-			OK:               false,
-			State:            state,
-			DuplicateIDs:     dupIDs,
-			DuplicateDomains: dupDomains,
-			Error:            fmt.Sprintf("发现重复域名: %s，请检查后重试", strings.Join(dupDomains, ", ")),
-		}, nil
-	}
+	_, dupDomains := hosts.FindBatchDuplicates(state.CustomEntries, validItems)
 
 	entries := state.CustomEntries
 	for i, it := range validItems {
@@ -226,7 +214,20 @@ func (s *HostService) AddBatch(rawInput string) (SaveResult, error) {
 	if err != nil {
 		return SaveResult{}, err
 	}
-	return SaveResult{OK: true, State: newState}, nil
+	res := SaveResult{OK: true, State: newState}
+	if len(dupDomains) > 0 {
+		res.DuplicateDomains = dupDomains
+		seenID := make(map[string]bool)
+		for _, dom := range dupDomains {
+			for _, id := range hosts.FindDuplicateIDs(newState.CustomEntries, dom, "") {
+				if !seenID[id] {
+					seenID[id] = true
+					res.DuplicateIDs = append(res.DuplicateIDs, id)
+				}
+			}
+		}
+	}
+	return res, nil
 }
 
 // ToggleEntry enables or disables a managed host entry by ID.
@@ -292,15 +293,7 @@ func (s *HostService) UpdateEntry(id, ip, domain, comment string) (SaveResult, e
 		return SaveResult{}, err
 	}
 
-	if dupIDs := hosts.FindDuplicateIDs(state.CustomEntries, domain, id); len(dupIDs) > 0 {
-		return SaveResult{
-			OK:               false,
-			State:            state,
-			DuplicateIDs:     dupIDs,
-			DuplicateDomains: []string{domain},
-			Error:            fmt.Sprintf("域名 %q 已存在于其他条目中，已为您定位", domain),
-		}, nil
-	}
+	dupIDs := hosts.FindDuplicateIDs(state.CustomEntries, domain, id)
 
 	found := false
 	for i := range state.CustomEntries {
@@ -320,7 +313,12 @@ func (s *HostService) UpdateEntry(id, ip, domain, comment string) (SaveResult, e
 	if err != nil {
 		return SaveResult{}, err
 	}
-	return SaveResult{OK: true, State: newState}, nil
+	res := SaveResult{OK: true, State: newState}
+	if len(dupIDs) > 0 {
+		res.DuplicateIDs = hosts.FindDuplicateIDs(newState.CustomEntries, domain, "")
+		res.DuplicateDomains = []string{domain}
+	}
+	return res, nil
 }
 
 // DeleteEntry removes a managed host entry by ID.
@@ -347,6 +345,51 @@ func (s *HostService) DeleteEntry(id string) (AppState, error) {
 	}
 
 	return s.saveLocked(raw, filtered)
+}
+
+// ReorderEntries updates the order of managed host entries according to the provided ID list.
+func (s *HostService) ReorderEntries(ids []string) (AppState, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	state, raw, err := s.loadLocked()
+	if err != nil {
+		return AppState{}, err
+	}
+
+	byID := make(map[string]hosts.Entry, len(state.CustomEntries))
+	for _, e := range state.CustomEntries {
+		byID[e.ID] = e
+	}
+
+	reordered := make([]hosts.Entry, 0, len(state.CustomEntries))
+	used := make(map[string]bool, len(state.CustomEntries))
+	for _, id := range ids {
+		if entry, ok := byID[id]; ok && !used[id] {
+			reordered = append(reordered, entry)
+			used[id] = true
+		}
+	}
+	for _, e := range state.CustomEntries {
+		if !used[e.ID] {
+			reordered = append(reordered, e)
+		}
+	}
+
+	unchanged := len(reordered) == len(state.CustomEntries)
+	if unchanged {
+		for i := range reordered {
+			if reordered[i].ID != state.CustomEntries[i].ID {
+				unchanged = false
+				break
+			}
+		}
+	}
+	if unchanged {
+		return state, nil
+	}
+
+	return s.saveLocked(raw, reordered)
 }
 
 func main() {
